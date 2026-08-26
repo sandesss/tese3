@@ -1,0 +1,51 @@
+// Add after Firebase app initialization in index.html
+let omegaMessaging = null;
+let omegaPushToken = null;
+
+async function initOmegaInboxPush() {
+  try {
+    if (!('serviceWorker' in navigator) || !('Notification' in window)) return;
+    if (!window.OMEGA_PUSH_CONFIG?.vapidKey || window.OMEGA_PUSH_CONFIG.vapidKey.includes('REPLACE_WITH')) return;
+    const user = auth.currentUser;
+    if (!user) return;
+
+    const registration = await navigator.serviceWorker.register('/firebase-messaging-sw.js');
+    omegaMessaging = firebase.messaging();
+    const permission = Notification.permission === 'granted'
+      ? 'granted'
+      : await Notification.requestPermission();
+    if (permission !== 'granted') return;
+
+    omegaPushToken = await omegaMessaging.getToken({
+      vapidKey: window.OMEGA_PUSH_CONFIG.vapidKey,
+      serviceWorkerRegistration: registration
+    });
+    if (!omegaPushToken) return;
+
+    const tokenId = await sha256Hex(omegaPushToken);
+    await db.collection('users').doc(user.uid).collection('fcmTokens').doc(tokenId).set({
+      token: omegaPushToken,
+      platform: /Android/i.test(navigator.userAgent) ? 'android-web' : 'web',
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    }, { merge: true });
+
+    omegaMessaging.onMessage((payload) => {
+      // Foreground notification: show a normal browser notification only for Inbox messages.
+      const title = payload.data?.title || payload.notification?.title || 'OMEGA Inbox';
+      const body = payload.data?.body || payload.notification?.body || 'May bagong incoming message.';
+      if (document.visibilityState === 'visible' && Notification.permission === 'granted') {
+        new Notification(title, { body, tag: 'omega-inbox-message' });
+      }
+    });
+  } catch (err) {
+    console.warn('OMEGA Inbox push setup failed:', err);
+  }
+}
+
+async function sha256Hex(value) {
+  const bytes = new TextEncoder().encode(value);
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+// Call initOmegaInboxPush() after auth.currentUser becomes available.
